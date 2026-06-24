@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 
 from dlna.device_xml import device_description, cds_scpd, cms_scpd
 from dlna.media_store import MediaStore
+from dlna.folder_watcher import FolderWatcher
 
 # Will be imported in Phase 2 & 3 — stubbed for now
 SSDP_ADVERTISER = None  # type: ignore
@@ -253,6 +254,16 @@ def main():
     _media_store = MediaStore(_local_ip, port)
     rescan()
 
+    # ---- File Watcher ----
+    folder_watcher = FolderWatcher(rescan)
+    folders = _config.get("shared_folders", [])
+    if folders:
+        folder_watcher.set_folders(folders)
+        folder_watcher.start()
+        print("  File watcher: active")
+    else:
+        print("  File watcher: waiting for folders")
+
     # ---- Phase 2: SOAP Handler ----
     try:
         from dlna.soap_handler import SoapHandler
@@ -279,7 +290,7 @@ def main():
     # ---- Phase 4: Flask Web UI ----
     try:
         from web.app import create_app, run_flask
-        flask_app = create_app(_media_store, _config)
+        flask_app = create_app(_media_store, _config, folder_watcher)
         flask_thread = threading.Thread(
             target=run_flask,
             args=(flask_app, "0.0.0.0", _web_port),
@@ -305,6 +316,9 @@ def main():
     def do_shutdown(*args):
         print("\nShutting down...")
         shutdown_flag.set()
+
+        # Stop file watcher
+        folder_watcher.stop()
 
         # Send SSDP byebye
         if SSDP_ADVERTISER:

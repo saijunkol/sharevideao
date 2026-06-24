@@ -69,12 +69,19 @@ class MediaStore:
     # ------------------------------------------------------------------
 
     def scan(self, shared_folders: list[str], allowed_extensions: list[str]):
-        """Full rescan: rebuild the tree from configured shared folders."""
-        # Reset
-        self.items = {"0": self.items["0"]}
-        self.items["0"].children = []
-        self.file_count = 0
-        self.folder_count = 0
+        """Full rescan: rebuild the tree from configured shared folders.
+
+        Uses copy-on-write: builds a completely new items dict, then atomically
+        swaps it in. This ensures in-flight DLNA requests see a consistent view.
+        """
+        new_items = {}
+        root = FileEntry(
+            object_id="0", parent_id="-1", title="Root",
+            full_path="", is_folder=True
+        )
+        new_items["0"] = root
+        file_count = 0
+        folder_count = 0
 
         ext_set = set(e.lower() for e in allowed_extensions)
 
@@ -90,29 +97,45 @@ class MediaStore:
                 title=os.path.basename(folder_path) or folder_path,
                 full_path=folder_path, is_folder=True
             )
-            self.items[folder_oid] = folder_entry
-            self.items["0"].children.append(folder_oid)
-            self.folder_count += 1
+            new_items[folder_oid] = folder_entry
+            new_items["0"].children.append(folder_oid)
+            folder_count += 1
 
-            self._scan_folder(folder_path, folder_oid, ext_set)
+            file_count, folder_count = self._scan_folder_into(
+                folder_path, folder_oid, ext_set, new_items,
+                file_count, folder_count
+            )
 
+        # Atomic swap — GIL ensures this is a single pointer assignment
+        self.items = new_items
+        self.file_count = file_count
+        self.folder_count = folder_count
         self.update_id += 1
         print(f"  Scanned: {self.file_count} files, {self.folder_count} folders")
 
     def _scan_folder(self, folder_path: str, parent_oid: str,
                      ext_set: set[str]):
-        """Recursively scan a folder, adding entries to self.items."""
+        """Legacy wrapper — delegates to _scan_folder_into with self.items."""
+        self._scan_folder_into(
+            folder_path, parent_oid, ext_set, self.items,
+            self.file_count, self.folder_count
+        )
+
+    def _scan_folder_into(self, folder_path: str, parent_oid: str,
+                          ext_set: set[str], items: dict,
+                          file_count: int, folder_count: int):
+        """Recursively scan a folder, adding entries to the given items dict."""
         try:
             entries = sorted(os.scandir(folder_path),
                              key=lambda e: (not e.is_dir(), e.name.lower()))
         except PermissionError:
             print(f"  [WARN] Permission denied: {folder_path}")
-            return
+            return file_count, folder_count
         except OSError as e:
             print(f"  [WARN] Cannot read {folder_path}: {e}")
-            return
+            return file_count, folder_count
 
-        parent = self.items[parent_oid]
+        parent = items[parent_oid]
 
         for entry in entries:
             if entry.name.startswith('.'):
@@ -134,10 +157,12 @@ class MediaStore:
                     title=entry.name, full_path=full,
                     is_folder=True
                 )
-                self.items[oid] = fe
+                items[oid] = fe
                 parent.children.append(oid)
-                self.folder_count += 1
-                self._scan_folder(full, oid, ext_set)
+                folder_count += 1
+                file_count, folder_count = self._scan_folder_into(
+                    full, oid, ext_set, items, file_count, folder_count
+                )
 
             elif entry.is_file():
                 ext = os.path.splitext(entry.name)[1].lower()
@@ -160,9 +185,11 @@ class MediaStore:
                     mime_type=MIME_MAP.get(ext, "application/octet-stream"),
                     mtime=mtime
                 )
-                self.items[oid] = fe
+                items[oid] = fe
                 parent.children.append(oid)
-                self.file_count += 1
+                file_count += 1
+
+        return file_count, folder_count
 
     # ------------------------------------------------------------------
     # Browse (DIDL-Lite)

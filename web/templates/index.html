@@ -152,6 +152,7 @@
     <h2>⚙️ 操作</h2>
     <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
       <button class="btn btn-secondary" onclick="doRescan()">🔄 重新扫描</button>
+      <span id="watcherStatus" style="font-size:12px;color:var(--text-dim);"></span>
       <span style="font-size:12px;color:var(--text-dim);">
         支持格式: <span id="extList">-</span>
       </span>
@@ -262,9 +263,24 @@ function escAttr(s) {
   return s.replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
 }
 
+// ===== Watcher Status =====
+async function loadWatcherStatus() {
+  const data = await api("/api/watcher/status");
+  const el = document.getElementById("watcherStatus");
+  if (!data || !data.active) {
+    el.textContent = "⏸ 自动检测已关闭";
+    el.style.color = "var(--text-dim)";
+  } else {
+    el.textContent = "👁 自动检测已开启 (" + data.watching_count + " 个文件夹)";
+    el.style.color = "var(--green)";
+  }
+}
+
 // ===== Init =====
 loadStatus();
 loadFolders();
+loadWatcherStatus();
+setInterval(loadWatcherStatus, 30000);
 
 // Allow Enter key in the folder input
 document.getElementById("folderInput").addEventListener("keydown", function(e) {

@@ -11,7 +11,7 @@ from flask import Flask, jsonify, render_template, request
 from dlna.media_store import MediaStore
 
 
-def create_app(media_store: MediaStore, config_manager) -> Flask:
+def create_app(media_store: MediaStore, config_manager, folder_watcher=None) -> Flask:
     """Create and configure the Flask application."""
     app = Flask(__name__)
 
@@ -64,6 +64,11 @@ def create_app(media_store: MediaStore, config_manager) -> Flask:
         # Trigger rescan
         _do_rescan(media_store, config_manager)
 
+        # Notify watcher of updated folder list
+        if folder_watcher:
+            folders = config_manager.get("shared_folders", [])
+            folder_watcher.set_folders(folders)
+
         return jsonify({"success": True, "path": folder_path})
 
     @app.route("/api/folders", methods=["DELETE"])
@@ -85,12 +90,26 @@ def create_app(media_store: MediaStore, config_manager) -> Flask:
         # Trigger rescan
         _do_rescan(media_store, config_manager)
 
+        # Notify watcher of updated folder list
+        if folder_watcher:
+            folders = config_manager.get("shared_folders", [])
+            folder_watcher.set_folders(folders)
+
         return jsonify({"success": True})
 
     @app.route("/api/rescan", methods=["POST"])
     def rescan():
         _do_rescan(media_store, config_manager)
         return jsonify({"success": True, "file_count": media_store.file_count})
+
+    @app.route("/api/watcher/status")
+    def watcher_status():
+        if folder_watcher is None:
+            return jsonify({"active": False, "reason": "not_imported"})
+        return jsonify({
+            "active": folder_watcher.is_running(),
+            "watching_count": len(folder_watcher.get_watched_folders()),
+        })
 
     return app
 
